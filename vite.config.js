@@ -6,5 +6,5 @@ import vue from '@vitejs/plugin-vue'
 // ⚠️ Si tu crées le dépôt sous un AUTRE nom, change UNIQUEMENT cette ligne.
 export default defineConfig({
   plugins: [vue()],
-    base: '/LDM-GRANULOMETRIE/',
+  base: '/LDM-GRANULOMETRIE/',
 })
