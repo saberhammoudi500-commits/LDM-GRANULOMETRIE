@@ -6,7 +6,11 @@
     <section class="card">
       <p v-if="erreur" class="gr-alert">⚠ {{ erreur }}</p>
       <p v-if="message" class="gr-ok">✓ {{ message }}</p>
-      <div class="gr-id">
+      <div v-if="analyseChargeeId != null && verrou" class="gr-lock">
+        <span>🔒 Analyse {{ analyseChargeeLot || 'chargée' }} — lecture seule</span>
+        <button class="btn sm gr-unlock" @click="deverrouiller">✏️ Modifier</button>
+      </div>
+      <div class="gr-id" :class="{ 'gr-ro': verrou }">
         <label class="gr-grow">Produit (référentiel PQR)
           <input v-model="rechercheProduit" class="gr-lbl" placeholder="🔍 filtrer un produit…" style="margin-bottom:5px" />
           <select v-model="produitSel" class="gr-lbl">
@@ -19,7 +23,7 @@
         <label>Observations<input v-model="lotLabel" class="gr-lbl" placeholder="ex. après lubrification" /></label>
       </div>
       <div class="gr-actions">
-        <button class="btn" @click="enregistrer">💾 Enregistrer l'analyse</button>
+        <button class="btn" @click="enregistrer" :disabled="verrou" :title="verrou ? 'Déverrouille l\'analyse (Modifier) pour enregistrer' : ''">💾 Enregistrer l'analyse</button>
         <div class="gr-charger">
           <input v-model="rechercheCharger" class="gr-lbl gr-charger-in" placeholder="📂 Charger une analyse… (N° lot, produit)" @focus="chargerOuvert = true" @click="chargerOuvert = true" @blur="chargerOuvert = false" />
           <ul v-if="chargerOuvert && historique.length" class="gr-charger-list">
@@ -40,7 +44,7 @@
     <section class="card">
       <h2 class="card-title">Analyse granulométrique (tamisage)</h2>
       <div class="gr-split">
-        <div class="gr-tblbox">
+        <div class="gr-tblbox" :class="{ 'gr-ro': verrou }">
           <table class="gr-tbl">
             <thead><tr><th>Tamis <span class="u">(µm)</span></th><th class="r">Brut (g)</th><th class="r">Net (g)</th><th class="r">Retenu (g)</th><th class="r">Retenu %</th><th class="r">Passant cumulé %</th><th class="r">Refus cumulé %</th><th></th></tr></thead>
             <tbody>
@@ -92,7 +96,7 @@
     <section class="card">
       <h2 class="card-title">Densité apparente / tassée — compressibilité</h2>
       <div class="gr-split">
-        <div class="gr-dens">
+        <div class="gr-dens" :class="{ 'gr-ro': verrou }">
           <label class="gr-f"><span>Masse de l'échantillon (g)</span><input v-model.number="masse" type="number" min="0" step="any" /></label>
           <div class="gr-taps">
             <div class="gr-taps-h">Volumes (mL) — tassement</div>
@@ -194,8 +198,40 @@
             </tbody>
           </table>
         </div>
+
+        <div v-if="interpCompar.items.length" class="gr-cmp-interp">
+          <div class="gr-chart-t" style="margin-top:6px">Interprétation de la comparaison</div>
+          <p v-if="interpCompar.concl" class="gr-concl">{{ interpCompar.concl }}</p>
+          <ul class="gr-interp">
+            <li v-for="(it, i) in interpCompar.items" :key="'ci' + i" :style="{ borderColor: NIV[it.level] }">
+              <span class="gr-interp-dot" :style="{ background: NIV[it.level] }"></span>
+              <div><b>{{ it.titre }}</b><span>{{ it.texte }}</span></div>
+            </li>
+          </ul>
+          <p class="gr-interp-foot">Lecture indicative générée à partir des D10/D50/D90, span, densités et indices de Carr / Hausner des lots sélectionnés. Elle ne remplace pas l'évaluation du responsable qualité.</p>
+        </div>
       </template>
     </section>
+
+    <!-- Bulle de notification : analyse chargée modifiée -->
+    <div v-if="modifieChargee" class="gr-bubble">
+      <span class="gr-bubble-t">⚠ Analyse {{ analyseChargeeLot || 'chargée' }} modifiée — non enregistrée</span>
+      <button class="gr-bubble-b annul" @click="annulerModifs">↺ Annuler les modifications</button>
+      <button class="gr-bubble-b save" @click="enregistrer">💾 Enregistrer</button>
+    </div>
+
+    <!-- Choix d'enregistrement d'une analyse chargée modifiée -->
+    <div v-if="demandeSave" class="gr-ov" @click.self="demandeSave = false">
+      <div class="gr-dlg">
+        <h3>Enregistrer les modifications</h3>
+        <p>L'analyse <b>{{ analyseChargeeLot || 'chargée' }}</b> a été modifiée. Que veux-tu faire ?</p>
+        <div class="gr-dlg-act">
+          <button class="btn" @click="doSave('overwrite')">Écraser l'original</button>
+          <button class="btn ghost" @click="doSave('new')">＋ Créer une nouvelle analyse</button>
+          <button class="btn ghost" @click="demandeSave = false">Annuler</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -223,6 +259,7 @@ function reset() {
   erreur.value = ''; message.value = ''
   for (const s of sieves) { s.brut = null; s.net = null }
   for (const t of taps) t.v = null
+  analyseChargeeId.value = null; analyseChargeeLot.value = ''; verrou.value = false; snapCharge.value = ''; demandeSave.value = false
 }
 
 // ---- Granulométrie ----
@@ -356,6 +393,21 @@ const produits = ref([]), produitSel = ref(''), rechercheProduit = ref('')
 const numeroLot = ref(''), dateAnalyse = ref(new Date().toISOString().slice(0, 10))
 const historique = ref([]), histSel = ref('')
 
+// --- Protection d'une analyse chargée : lecture seule + bulle de modification ---
+const analyseChargeeId = ref(null)   // id de l'analyse chargée (null = analyse neuve)
+const analyseChargeeLot = ref('')
+const verrou = ref(false)            // true = lecture seule
+const snapCharge = ref('')           // empreinte de l'état au chargement / dernier enregistrement
+const demandeSave = ref(false)       // modal « écraser / nouvelle »
+const etatCourant = computed(() => JSON.stringify({
+  p: produitSel.value, l: numeroLot.value, lb: lotLabel.value, d: dateAnalyse.value, m: masse.value,
+  s: sieves.map(s => [s.taille, s.brut, s.net]), t: taps.map(t => [t.label, t.v])
+}))
+const modifieChargee = computed(() => analyseChargeeId.value != null && !verrou.value && etatCourant.value !== snapCharge.value)
+function snapshotCharge() { snapCharge.value = etatCourant.value }
+function deverrouiller() { verrou.value = false }
+async function annulerModifs() { if (analyseChargeeId.value != null) await chargerAnalyse(analyseChargeeId.value) }
+
 const tableAbsente = (m) => /relation|does not exist|schema cache|could not find the table|pgrst205/i.test(m || '')
 const normP = (t) => (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
 const produitsFiltres = computed(() => {
@@ -396,6 +448,13 @@ async function chargerHistorique() {
 }
 
 async function enregistrer() {
+  // Analyse chargée ET modifiée → demander : écraser l'original ou créer une nouvelle
+  if (analyseChargeeId.value != null && modifieChargee.value) { demandeSave.value = true; return }
+  await doSave('auto')
+}
+
+async function doSave(mode) {
+  demandeSave.value = false
   erreur.value = ''; message.value = ''
   const payload = {
     produit_id: produitSel.value ? Number(produitSel.value) : null,
@@ -408,23 +467,43 @@ async function enregistrer() {
     d10: d10.value, d50: d50.value, d90: d90.value,
     dens_app: densApp.value, dens_tass: densTass.value, hausner: hausner.value, carr: carr.value
   }
-  // Anti-doublon : si une analyse active existe déjà pour le même N° lot + libellé + produit, on la met à jour au lieu d'en créer une seconde.
-  let cibleId = null
-  if (payload.numero_lot) {
-    const rc = await supabase.from('granulo_analyses').select('id, libelle, produit_id').eq('actif', true).eq('numero_lot', payload.numero_lot)
-    if (rc.error) { erreur.value = tableAbsente(rc.error.message) ? 'Table absente — exécute la migration 008_granulometrie.sql dans Supabase.' : rc.error.message; return }
-    const m = (rc.data || []).find(a => (a.libelle || '') === (payload.libelle || '') && (a.produit_id || null) === (payload.produit_id || null))
-    if (m) cibleId = m.id
-  }
-  if (cibleId) {
-    const r = await supabase.from('granulo_analyses').update(payload).eq('id', cibleId)
+  let savedId = null
+  if (mode === 'overwrite' && analyseChargeeId.value != null) {
+    const r = await supabase.from('granulo_analyses').update(payload).eq('id', analyseChargeeId.value)
     if (r.error) { erreur.value = r.error.message; return }
-    message.value = 'Analyse mise à jour' + (numeroLot.value ? ' (lot ' + numeroLot.value + ')' : '') + ' — aucun doublon créé.'
-  } else {
+    savedId = analyseChargeeId.value
+    message.value = 'Analyse écrasée' + (numeroLot.value ? ' (lot ' + numeroLot.value + ')' : '') + '.'
+  } else if (mode === 'new') {
     const r = await supabase.from('granulo_analyses').insert(payload).select('id').single()
     if (r.error) { erreur.value = tableAbsente(r.error.message) ? 'Table absente — exécute la migration 008_granulometrie.sql dans Supabase.' : r.error.message; return }
-    message.value = 'Analyse enregistrée' + (numeroLot.value ? ' (lot ' + numeroLot.value + ')' : '') + '.'
+    savedId = r.data.id
+    message.value = 'Nouvelle analyse créée' + (numeroLot.value ? ' (lot ' + numeroLot.value + ')' : '') + '.'
+  } else {
+    // auto (analyse neuve) : anti-doublon update-or-insert
+    let cibleId = null
+    if (payload.numero_lot) {
+      const rc = await supabase.from('granulo_analyses').select('id, libelle, produit_id').eq('actif', true).eq('numero_lot', payload.numero_lot)
+      if (rc.error) { erreur.value = tableAbsente(rc.error.message) ? 'Table absente — exécute la migration 008_granulometrie.sql dans Supabase.' : rc.error.message; return }
+      const m = (rc.data || []).find(a => (a.libelle || '') === (payload.libelle || '') && (a.produit_id || null) === (payload.produit_id || null))
+      if (m) cibleId = m.id
+    }
+    if (cibleId) {
+      const r = await supabase.from('granulo_analyses').update(payload).eq('id', cibleId)
+      if (r.error) { erreur.value = r.error.message; return }
+      savedId = cibleId
+      message.value = 'Analyse mise à jour' + (numeroLot.value ? ' (lot ' + numeroLot.value + ')' : '') + ' — aucun doublon créé.'
+    } else {
+      const r = await supabase.from('granulo_analyses').insert(payload).select('id').single()
+      if (r.error) { erreur.value = tableAbsente(r.error.message) ? 'Table absente — exécute la migration 008_granulometrie.sql dans Supabase.' : r.error.message; return }
+      savedId = r.data.id
+      message.value = 'Analyse enregistrée' + (numeroLot.value ? ' (lot ' + numeroLot.value + ')' : '') + '.'
+    }
   }
+  // Après enregistrement : l'analyse devient « chargée », re-verrouillée et propre
+  analyseChargeeId.value = savedId
+  analyseChargeeLot.value = payload.numero_lot || ''
+  verrou.value = true
+  snapshotCharge()
   histSel.value = ''
   await chargerHistorique()
 }
@@ -447,7 +526,11 @@ async function chargerAnalyse(id) {
       : { taille: s.taille, brut: (s.retenu != null ? s.retenu : null), net: null }
   }))
   if (Array.isArray(a.taps) && a.taps.length) taps.splice(0, taps.length, ...a.taps.map(t => ({ label: t.label, v: t.v })))
-  message.value = 'Analyse du lot ' + (a.numero_lot || '—') + ' chargée.'
+  message.value = 'Analyse du lot ' + (a.numero_lot || '—') + ' chargée (lecture seule).'
+  analyseChargeeId.value = a.id
+  analyseChargeeLot.value = a.numero_lot || ''
+  verrou.value = true
+  snapshotCharge()
 }
 
 async function reporterPQR() {
@@ -546,7 +629,7 @@ const rechercheCompar = ref('')
 const historiqueFiltre = computed(() => {
   const q = normP(rechercheCompar.value).trim()
   if (!q) return historique.value.filter(h => comparo.value.includes(String(h.id)))
-  return historique.value.filter(h => comparo.value.includes(String(h.id)) || normP((h.numero_lot || '') + ' ' + (h.libelle || '') + ' ' + (prodNom(h.produit_id) || '')).includes(q))
+  return historique.value.filter(h => comparo.value.includes(String(h.id)) || normP((h.numero_lot || '') + ' ' + (h.libelle || '') + ' ' + (prodLabel(h.produit_id) || '')).includes(q))
 })
 async function supprimerAnalyse(h) {
   if (!window.confirm('Supprimer l\'analyse du lot ' + (h.numero_lot || '—') + ' (' + frDate(h.date_analyse) + (h.libelle ? ' · ' + h.libelle : '') + ') ?')) return
@@ -740,6 +823,14 @@ function exporterComparaisonPDF() {
     + '<td class="r">' + (L.hausner != null ? L.hausner.toFixed(3) : '—') + '</td>'
     + '<td class="r">' + (L.carr != null ? L.carr.toFixed(1) + ' %' : '—') + '</td>'
     + '<td style="color:' + L.flow.c + ';font-weight:700">' + esc(L.flow.t) + '</td></tr>').join('')
+  const interpC = interpCompar.value
+  const interpHtml = interpC.items.length
+    ? '<h2>Interprétation de la comparaison</h2>'
+      + (interpC.concl ? '<p style="font-weight:600;margin:0 0 8px">' + esc(interpC.concl) + '</p>' : '')
+      + '<ul style="margin:0;padding:0;list-style:none">'
+      + interpC.items.map(it => '<li style="border-left:3px solid ' + NIV[it.level] + ';padding:2px 0 2px 10px;margin:0 0 6px"><b>' + esc(it.titre) + '</b> — ' + esc(it.texte) + '</li>').join('')
+      + '</ul>'
+    : ''
   const html = '<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Comparaison granulométrique</title>'
     + '<style>*{box-sizing:border-box}body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#1b2733;margin:24px;font-size:12px}'
     + 'h1{font-size:18px;margin:0 0 2px}h2{font-size:13px;color:#7c3aed;border-bottom:2px solid #eee;padding-bottom:4px;margin:16px 0 8px}'
@@ -754,6 +845,7 @@ function exporterComparaisonPDF() {
     + '<div class="leg">' + legend + '<span style="font-size:11px;color:#64748b">— trait plein : passant cumulé · pointillé : refus cumulé · barres : % retenu</span></div>'
     + '<h2>Indices comparés</h2>'
     + '<table><thead><tr><th>Lot</th><th class="r">D10</th><th class="r">D50</th><th class="r">D90</th><th class="r">Span</th><th class="r">D. app.</th><th class="r">D. tassée</th><th class="r">Hausner</th><th class="r">Carr</th><th>Écoulement</th></tr></thead><tbody>' + rows + '</tbody></table>'
+    + interpHtml
     + '<p class="foot">ProdTrack — LDM Groupe · Généré le ' + esc(new Date().toLocaleDateString('fr-FR')) + '</p>'
     + '</body></html>'
   const w = window.open('', '_blank')
@@ -768,6 +860,88 @@ const comparTable = computed(() => lotsCompares.value.map((L, i) => ({
   densApp: L.densApp, densTass: L.densTass, hausner: L.hausner, carr: L.carr,
   flow: flowCalc(L.carr)
 })))
+
+// Interprétation comparative des lots sélectionnés
+const interpCompar = computed(() => {
+  const L = comparTable.value
+  if (L.length < 2) return { items: [], concl: '' }
+  const items = []
+  const uM = (v) => Math.round(v) + ' µm'
+  const moy = (arr) => arr.reduce((s, x) => s + x, 0) / arr.length
+
+  // Finesse (D50) : plage et écart entre lots
+  const d50s = L.filter(x => x.d50 != null)
+  let ecartD50 = null
+  if (d50s.length >= 2) {
+    const tri = [...d50s].sort((a, b) => a.d50 - b.d50)
+    const mn = tri[0], mx = tri[tri.length - 1], m = moy(d50s.map(x => x.d50))
+    ecartD50 = m > 0 ? (mx.d50 - mn.d50) / m * 100 : 0
+    const lvl = ecartD50 < 15 ? 'ok' : ecartD50 < 30 ? 'warn' : 'bad'
+    items.push({
+      level: lvl, titre: 'Finesse (D50)',
+      texte: `De ${uM(mn.d50)} (${mn.label}, le plus fin) à ${uM(mx.d50)} (${mx.label}, le plus grossier) — écart ${ecartD50.toFixed(0)} % autour de la moyenne (${uM(m)}). ` +
+        (ecartD50 < 15 ? 'Lots cohérents en finesse.' : ecartD50 < 30 ? 'Variabilité notable de finesse entre lots.' : 'Forte variabilité : finesse peu reproductible.')
+    })
+  }
+
+  // Régularité inter-lots (CV du D50) — à partir de 3 lots
+  if (d50s.length >= 3) {
+    const m = moy(d50s.map(x => x.d50))
+    const sd = Math.sqrt(moy(d50s.map(x => (x.d50 - m) ** 2)))
+    const cv = m > 0 ? sd / m * 100 : 0
+    const atyp = [...d50s].sort((a, b) => Math.abs(b.d50 - m) - Math.abs(a.d50 - m))[0]
+    const lvl = cv < 10 ? 'ok' : cv < 20 ? 'warn' : 'bad'
+    items.push({
+      level: lvl, titre: 'Régularité inter-lots',
+      texte: `Coefficient de variation du D50 = ${cv.toFixed(0)} % sur ${d50s.length} lots → ` +
+        (cv < 10 ? 'procédé reproductible.' : cv < 20 ? `reproductibilité moyenne, à surveiller (lot le plus atypique : ${atyp.label}).` : `reproductibilité insuffisante (lot le plus éloigné : ${atyp.label}).`)
+    })
+  }
+
+  // Étalement (span)
+  const spans = L.filter(x => x.span != null)
+  if (spans.length >= 2) {
+    const tri = [...spans].sort((a, b) => a.span - b.span)
+    const mn = tri[0], mx = tri[tri.length - 1]
+    const lvl = mx.span <= 2 ? 'ok' : mx.span <= 3 ? 'warn' : 'bad'
+    items.push({
+      level: lvl, titre: 'Étalement (span)',
+      texte: `De ${mn.span.toFixed(2)} (${mn.label}, le plus homogène) à ${mx.span.toFixed(2)} (${mx.label}, le plus étalé). ` +
+        (mx.span > 2 ? `${mx.label} : distribution large → risque de ségrégation.` : 'Distributions homogènes sur tous les lots.')
+    })
+  }
+
+  // Écoulement (Carr / Hausner)
+  const carrs = L.filter(x => x.carr != null)
+  if (carrs.length >= 2) {
+    const best = [...carrs].sort((a, b) => a.carr - b.carr)[0]
+    const worst = [...carrs].sort((a, b) => b.carr - a.carr)[0]
+    const lvl = worst.carr <= 20 ? 'ok' : worst.carr <= 25 ? 'warn' : 'bad'
+    items.push({
+      level: lvl, titre: 'Écoulement',
+      texte: `Meilleur : ${best.label} (Carr ${best.carr.toFixed(1)} %, ${best.flow.t.toLowerCase()}) · le plus limitant : ${worst.label} (Carr ${worst.carr.toFixed(1)} %, ${worst.flow.t.toLowerCase()}).`
+    })
+  }
+
+  // Densité apparente
+  const das = L.filter(x => x.densApp != null)
+  if (das.length >= 2) {
+    const tri = [...das].sort((a, b) => a.densApp - b.densApp)
+    items.push({
+      level: 'info', titre: 'Densité apparente',
+      texte: `De ${tri[0].densApp.toFixed(3)} (${tri[0].label}) à ${tri[tri.length - 1].densApp.toFixed(3)} g/mL (${tri[tri.length - 1].label}).`
+    })
+  }
+
+  // Conclusion de synthèse
+  const parts = []
+  if (ecartD50 != null) parts.push(ecartD50 < 15 ? 'finesse cohérente' : 'finesse variable')
+  if (spans.length >= 2) { const worst = Math.max(...spans.map(x => x.span)); parts.push(worst <= 2 ? 'distributions homogènes' : 'au moins un lot à distribution large') }
+  if (carrs.length >= 2) { const worst = Math.max(...carrs.map(x => x.carr)); parts.push(worst <= 20 ? 'écoulement correct partout' : 'un lot à écoulement limitant') }
+  const concl = `${L.length} lots comparés — ` + (parts.length ? parts.join(', ') + '.' : 'données insuffisantes pour conclure.')
+
+  return { items, concl }
+})
 </script>
 
 <style scoped>
@@ -894,4 +1068,53 @@ const comparTable = computed(() => lotsCompares.value.map((L, i) => ({
 .gr-interp li b { font-size: 12.5px; color: #0f172a; }
 .gr-interp li span { font-size: 12.5px; color: #475569; line-height: 1.45; }
 .gr-interp-foot { font-size: 11px; color: #94a3b8; margin: 12px 0 0; font-style: italic; }
+
+/* Protection d'une analyse chargée (lecture seule + bulle + choix d'enregistrement) */
+.gr-lock { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; border-radius: 9px; padding: 8px 12px; margin: 0 0 12px; font-size: 13px; font-weight: 600; }
+.gr-lock span { flex: 1; min-width: 180px; }
+.gr-ro input, .gr-ro select, .gr-ro button { pointer-events: none; opacity: .65; }
+.btn:disabled { opacity: .5; cursor: default; }
+.gr-bubble { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: calc(100vw - 36px); background: #fffbeb; border: 1px solid #fde68a; box-shadow: 0 10px 30px rgba(146,64,14,.18); border-radius: 12px; padding: 11px 14px; }
+.gr-bubble-t { font-size: 13px; font-weight: 700; color: #92400e; }
+.gr-bubble-b { border: 0; border-radius: 8px; padding: 7px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.gr-bubble-b.annul { background: #fff; color: #92400e; border: 1px solid #fcd34d; }
+.gr-bubble-b.save { background: #d97706; color: #fff; }
+.gr-ov { position: fixed; inset: 0; background: rgba(15,23,42,.42); display: flex; align-items: center; justify-content: center; z-index: 70; padding: 20px; }
+.gr-dlg { background: #fff; border-radius: 14px; padding: 20px 22px; max-width: 460px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+.gr-dlg h3 { margin: 0 0 8px; font-size: 16px; }
+.gr-dlg p { margin: 0 0 16px; font-size: 13.5px; color: #475569; }
+.gr-dlg-act { display: flex; flex-direction: column; gap: 8px; }
+.gr-dlg-act .btn { width: 100%; }
+
+/* ===================== Mobile iPhone ===================== */
+@media (max-width: 480px) {
+  .gr-page { zoom: 0.82; }
+  .card { padding: 13px; margin-bottom: 14px; border-radius: 11px; }
+  .card-title { font-size: 15px; }
+
+  /* Identification + actions : pleine largeur, empilées */
+  .gr-id { gap: 10px; }
+  .gr-id label, .gr-grow { min-width: 100% !important; flex: 1 1 100% !important; }
+  .gr-actions { gap: 8px; }
+  .gr-actions .btn, .gr-charger, .gr-hist { width: 100%; }
+  .gr-actions .btn { text-align: center; }
+  .gr-charger-in { min-width: 0; width: 100%; }
+  .gr-charger-list { min-width: 0; width: 100%; max-width: 86vw; }
+
+  /* Tableau granulo (8 colonnes de saisie) : défilement horizontal */
+  .gr-tblbox { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .gr-tbl { min-width: 530px; }
+  .gr-in { width: 52px; }
+
+  /* Cartes D10/D50/D90/Span sur 2 colonnes */
+  .gr-d { grid-template-columns: 1fr 1fr; gap: 7px; }
+
+  /* Densité */
+  .gr-f input { max-width: 100%; }
+  .gr-tap-v { flex: 1; width: auto; min-width: 0; }
+
+  /* Comparaison entre lots */
+  .gr-cmp-search { flex-wrap: wrap; }
+  .gr-cmp-search .gr-lbl { max-width: 100%; flex: 1 1 100%; }
+}
 </style>
